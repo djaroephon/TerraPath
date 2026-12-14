@@ -18,6 +18,9 @@ interface OfflineMapDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: OfflineMapEntity): Long
 
+    @Query("UPDATE offline_maps SET region_name = :newName WHERE id = :id")
+    suspend fun rename(id: Long, newName: String)
+
     @Query("DELETE FROM offline_maps WHERE id = :id")
     suspend fun deleteById(id: Long)
 }

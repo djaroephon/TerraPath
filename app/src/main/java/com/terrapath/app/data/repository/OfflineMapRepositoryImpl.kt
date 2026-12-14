@@ -24,6 +24,10 @@ class OfflineMapRepositoryImpl @Inject constructor(
     override suspend fun saveOfflineMap(pack: OfflineMapPack): Long =
         offlineMapDao.insert(pack.toEntity())
 
+    override suspend fun renameOfflineMap(id: Long, newName: String) {
+        offlineMapDao.rename(id, newName)
+    }
+
     override suspend fun deleteOfflineMap(id: Long) {
         offlineMapDao.deleteById(id)
     }

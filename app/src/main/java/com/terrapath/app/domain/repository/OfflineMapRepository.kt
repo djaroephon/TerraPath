@@ -7,5 +7,6 @@ interface OfflineMapRepository {
     fun observeOfflineMaps(): Flow<List<OfflineMapPack>>
     suspend fun getOfflineMapById(id: Long): OfflineMapPack?
     suspend fun saveOfflineMap(pack: OfflineMapPack): Long
+    suspend fun renameOfflineMap(id: Long, newName: String)
     suspend fun deleteOfflineMap(id: Long)
 }

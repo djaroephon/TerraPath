@@ -22,10 +22,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -34,14 +36,18 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -75,6 +81,8 @@ fun OfflineMapsScreen(
     val shareIntent by viewModel.shareIntent.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    var renamingPack by remember { mutableStateOf<OfflineMapPack?>(null) }
 
     val mapImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -112,7 +120,7 @@ fun OfflineMapsScreen(
                     color = TextPrimary
                 )
                 Text(
-                    text = "Jalur yang Anda rekam & simpan akan otomatis masuk ke sini untuk dibuka kembali, diekspor, atau diimpor (.gpx / .mbtiles / .pmtiles).",
+                    text = "Jalur yang Anda rekam & simpan akan otomatis masuk ke sini untuk dibuka kembali, diganti namanya, diekspor, atau diimpor (.gpx / .mbtiles / .pmtiles).",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary
                 )
@@ -154,7 +162,7 @@ fun OfflineMapsScreen(
                             color = TextPrimary
                         )
                         Text(
-                            text = "Mulai rekam jalur di tab Peta lalu tekan Selesai & Simpan — jalur otomatis tersimpan di sini dan siap diekspor atau diimpor.",
+                            text = "Mulai rekam jalur di tab Peta lalu tekan Selesai & Simpan, atau ketuk ikon Unduh Awan di Peta untuk menyimpan area peta offline.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary,
                             textAlign = TextAlign.Center
@@ -175,6 +183,7 @@ fun OfflineMapsScreen(
                                 viewModel.activatePack(pack)
                                 onOpenMap()
                             },
+                            onRename = { renamingPack = pack },
                             onExport = { viewModel.exportPack(pack) },
                             onDelete = { viewModel.deletePack(pack) }
                         )
@@ -188,6 +197,58 @@ fun OfflineMapsScreen(
             modifier = Modifier.align(Alignment.BottomCenter)
         )
     }
+
+    renamingPack?.let { target ->
+        RenameOfflinePackDialog(
+            currentName = target.regionName,
+            onConfirm = { updatedName ->
+                renamingPack = null
+                viewModel.renamePack(target, updatedName)
+            },
+            onDismiss = { renamingPack = null }
+        )
+    }
+}
+
+@Composable
+private fun RenameOfflinePackDialog(
+    currentName: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var text by remember(currentName) { mutableStateOf(currentName) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = ObsidianCard,
+        title = { Text("Ganti Nama Peta Offline", color = TextPrimary) },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                label = { Text("Nama Baru") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(text) },
+                enabled = text.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = TopoEmerald,
+                    contentColor = AmoledBlack
+                )
+            ) {
+                Text("Simpan", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Batal", color = TextSecondary)
+            }
+        }
+    )
 }
 
 @Composable
@@ -195,6 +256,7 @@ private fun SavedOfflinePackCard(
     pack: OfflineMapPack,
     isActive: Boolean,
     onActivate: () -> Unit,
+    onRename: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -209,7 +271,7 @@ private fun SavedOfflinePackCard(
     Card(
         colors = CardDefaults.cardColors(containerColor = ObsidianCard),
         border = BorderStroke(1.dp, if (isActive) TopoEmerald else ObsidianBorder),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -260,8 +322,21 @@ private fun SavedOfflinePackCard(
                     )
                 }
 
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.Delete, contentDescription = "Hapus", tint = AlertCrimson)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onRename) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = "Ganti Nama",
+                            tint = TrailAmber
+                        )
+                    }
+                    IconButton(onClick = onDelete) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "Hapus",
+                            tint = AlertCrimson
+                        )
+                    }
                 }
             }
 

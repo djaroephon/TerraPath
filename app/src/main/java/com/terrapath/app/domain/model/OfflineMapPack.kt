@@ -57,8 +57,7 @@ data class OfflineMapPack(
 
         fun encodeCachedRegionPath(regionId: Long, styleModeName: String): String =
             "$MAPLIBRE_REGION_PREFIX$regionId|$styleModeName"
-    }
-}
+    }}
 
 data class MountainCatalogItem(
     val id: String,

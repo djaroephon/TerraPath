@@ -104,6 +104,21 @@ class OfflineMapsViewModel @Inject constructor(
         }
     }
 
+    fun renamePack(pack: OfflineMapPack, newName: String) {
+        val cleanName = newName.trim()
+        if (cleanName.isBlank()) {
+            _statusMessage.value = "Nama peta tidak boleh kosong."
+            return
+        }
+        viewModelScope.launch {
+            offlineMapRepository.renameOfflineMap(pack.id, cleanName)
+            if (activeOfflineMap.value?.id == pack.id) {
+                sessionManager.setActiveOfflineMap(pack.copy(regionName = cleanName))
+            }
+            _statusMessage.value = "Nama diubah menjadi '$cleanName'."
+        }
+    }
+
     fun deletePack(pack: OfflineMapPack) {
         viewModelScope.launch {
             if (activeOfflineMap.value?.id == pack.id) {
