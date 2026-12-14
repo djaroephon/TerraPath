@@ -245,10 +245,14 @@ class TrackRecorderService : LifecycleService() {
 
         lifecycleScope.launch(Dispatchers.IO) {
             recordingMutex.withLock {
-                val track = activeTrack
+                val track = activeTrack ?: trackRepository.getActiveTrack()
                 if (track != null) {
                     val now = System.currentTimeMillis()
-                    val pointsSnapshot = acceptedPoints.toList()
+                    val pointsSnapshot = if (acceptedPoints.isNotEmpty()) {
+                        acceptedPoints.toList()
+                    } else {
+                        trackRepository.getTrackPoints(track.id)
+                    }
                     val waypointsSnapshot = waypointRepository.getWaypointsForTrack(track.id)
                     val stats = GeoMath.computeStats(pointsSnapshot)
 

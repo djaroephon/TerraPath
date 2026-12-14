@@ -195,6 +195,8 @@ fun MapScreen(
         MapView(context).apply { onCreate(null) }
     }
 
+    var usedOfflineFallback by remember { mutableStateOf(false) }
+
     DisposableEffect(lifecycleOwner, mapView) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -227,6 +229,7 @@ fun MapScreen(
     LaunchedEffect(mapLibreMap, activeOfflineMap, baseMapMode) {
         val map = mapLibreMap ?: return@LaunchedEffect
         styleReady = false
+        usedOfflineFallback = false
         val styleSpec = viewModel.buildStyle(activeOfflineMap, baseMapMode)
         val styleBuilder = when (styleSpec) {
             is MapStyleSpec.StyleUrl -> Style.Builder().fromUri(styleSpec.url)
@@ -349,6 +352,25 @@ fun MapScreen(
                             override fun onMove(detector: MoveGestureDetector) = Unit
                             override fun onMoveEnd(detector: MoveGestureDetector) = Unit
                         })
+
+                        mapView.addOnDidFailLoadingMapListener {
+                            if (!styleReady && !usedOfflineFallback) {
+                                usedOfflineFallback = true
+                                map.setStyle(Style.Builder().fromJson(viewModel.buildOfflineFallbackStyleJson())) { style ->
+                                    ensureOverlaySourcesAndLayers(style)
+                                    styleReady = true
+                                    updateMapOverlays(
+                                        style = style,
+                                        recordedPoints = telemetry.recordedPoints,
+                                        referencePoints = referenceRoute?.points.orEmpty(),
+                                        waypoints = latestWaypoints,
+                                        currentLatLng = liveLatLng,
+                                        headingDegrees = headingDeg,
+                                        guidance = guidance
+                                    )
+                                }
+                            }
+                        }
 
                         map.addOnMapClickListener { clickedLatLng ->
                             val screenPoint = map.projection.toScreenLocation(clickedLatLng)

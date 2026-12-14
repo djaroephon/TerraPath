@@ -30,6 +30,23 @@ class OfflineMapStyleBuilder @Inject constructor(
         BaseMapMode.TOPO -> ensureLocalTopoStyleFileUri()
     }
 
+    fun buildOfflineFallbackStyleJson(): String = """
+        {
+          "version": 8,
+          "name": "TerraPath Local Offline Canvas",
+          "sources": {},
+          "layers": [
+            {
+              "id": "offline-fallback-bg",
+              "type": "background",
+              "paint": {
+                "background-color": "#0C1210"
+              }
+            }
+          ]
+        }
+    """.trimIndent()
+
     fun buildStyle(
         activePack: OfflineMapPack?,
         baseMapMode: BaseMapMode = BaseMapMode.VECTOR

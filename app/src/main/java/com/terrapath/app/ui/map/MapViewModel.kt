@@ -9,15 +9,18 @@ import com.terrapath.app.data.map.MapStyleSpec
 import com.terrapath.app.data.map.OfflineCacheProgress
 import com.terrapath.app.data.map.OfflineMapStyleBuilder
 import com.terrapath.app.data.map.OfflineRegionCacheManager
+import com.terrapath.app.domain.gis.GeoMath
 import com.terrapath.app.domain.gis.GpxParserExporter
 import com.terrapath.app.domain.gis.NavigationGuidance
 import com.terrapath.app.domain.gis.TrailNavigator
 import com.terrapath.app.domain.model.OfflineMapPack
 import com.terrapath.app.domain.model.RecordingTelemetry
 import com.terrapath.app.domain.model.SensorTelemetry
+import com.terrapath.app.domain.model.TrackStatus
 import com.terrapath.app.domain.model.Waypoint
 import com.terrapath.app.domain.model.WaypointCategory
 import com.terrapath.app.domain.repository.OfflineMapRepository
+import com.terrapath.app.domain.repository.TrackRepository
 import com.terrapath.app.domain.repository.WaypointRepository
 import com.terrapath.app.service.NavigationTarget
 import com.terrapath.app.service.RecordingSessionManager
@@ -49,6 +52,7 @@ class MapViewModel @Inject constructor(
     @ApplicationContext private val appContext: Context,
     private val sessionManager: RecordingSessionManager,
     private val sensorTelemetryManager: SensorTelemetryManager,
+    private val trackRepository: TrackRepository,
     private val waypointRepository: WaypointRepository,
     private val offlineMapRepository: OfflineMapRepository,
     private val offlineRegionCacheManager: OfflineRegionCacheManager,
@@ -130,10 +134,43 @@ class MapViewModel @Inject constructor(
 
     init {
         sensorTelemetryManager.start()
+        restoreUnfinishedSessionIfAny()
+    }
+
+    private fun restoreUnfinishedSessionIfAny() {
+        viewModelScope.launch {
+            if (sessionManager.telemetry.value.activeTrackId != null) return@launch
+            val unfinished = withContext(Dispatchers.IO) { trackRepository.getActiveTrack() } ?: return@launch
+            val savedPoints = withContext(Dispatchers.IO) { trackRepository.getTrackPoints(unfinished.id) }
+            val stats = GeoMath.computeStats(savedPoints)
+            val elapsed = (System.currentTimeMillis() - unfinished.startTime).coerceAtLeast(0L)
+
+            sessionManager.updateTelemetry {
+                it.copy(
+                    activeTrackId = unfinished.id,
+                    trackTitle = unfinished.title,
+                    mountainName = unfinished.mountainName,
+                    status = TrackStatus.PAUSED,
+                    recordedPoints = savedPoints,
+                    currentPoint = savedPoints.lastOrNull(),
+                    totalDistanceMeters = stats.totalDistanceMeters,
+                    elevationGainMeters = stats.elevationGainMeters,
+                    maxAltitudeMeters = stats.maxAltitudeMeters,
+                    movingDurationMs = stats.movingDurationMs,
+                    restingDurationMs = stats.restingDurationMs,
+                    elapsedDurationMs = elapsed
+                )
+            }
+            _statusMessage.value =
+                "Sesi '${unfinished.title}' dipulihkan otomatis (${savedPoints.size} titik aman). Tekan Lanjut untuk meneruskan."
+        }
     }
 
     fun buildStyle(pack: OfflineMapPack?, mode: BaseMapMode): MapStyleSpec =
         styleBuilder.buildStyle(pack, mode)
+
+    fun buildOfflineFallbackStyleJson(): String =
+        styleBuilder.buildOfflineFallbackStyleJson()
 
     fun setBaseMapMode(mode: BaseMapMode) {
         if (activeOfflineMap.value?.isCachedMapRegion == true) {
@@ -181,6 +218,10 @@ class MapViewModel @Inject constructor(
     }
 
     fun resumeRecording() {
+        val current = telemetry.value
+        val title = current.trackTitle.ifBlank { "Perjalanan Baru" }
+        val mountain = current.mountainName.ifBlank { "Lokasi Lapangan" }
+        TrackRecorderService.start(appContext, title, mountain)
         TrackRecorderService.resume(appContext)
     }
 
