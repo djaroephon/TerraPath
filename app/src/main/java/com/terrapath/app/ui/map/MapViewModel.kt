@@ -6,7 +6,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.terrapath.app.data.map.BaseMapMode
 import com.terrapath.app.data.map.MapStyleSpec
+import com.terrapath.app.data.map.OfflineCacheProgress
 import com.terrapath.app.data.map.OfflineMapStyleBuilder
+import com.terrapath.app.data.map.OfflineRegionCacheManager
 import com.terrapath.app.domain.gis.GpxParserExporter
 import com.terrapath.app.domain.gis.NavigationGuidance
 import com.terrapath.app.domain.gis.TrailNavigator
@@ -37,6 +39,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.maplibre.android.geometry.LatLngBounds
 import java.io.File
 import javax.inject.Inject
 
@@ -47,7 +50,8 @@ class MapViewModel @Inject constructor(
     private val sessionManager: RecordingSessionManager,
     private val sensorTelemetryManager: SensorTelemetryManager,
     private val waypointRepository: WaypointRepository,
-    offlineMapRepository: OfflineMapRepository,
+    private val offlineMapRepository: OfflineMapRepository,
+    private val offlineRegionCacheManager: OfflineRegionCacheManager,
     private val styleBuilder: OfflineMapStyleBuilder,
     val photoCompressionHelper: PhotoCompressionHelper
 ) : ViewModel() {
@@ -57,6 +61,7 @@ class MapViewModel @Inject constructor(
     val referenceRoute: StateFlow<ReferenceRouteState?> = sessionManager.referenceRoute
     val waypointTarget: StateFlow<NavigationTarget.WaypointDestination?> = sessionManager.waypointTarget
     val activeOfflineMap: StateFlow<OfflineMapPack?> = sessionManager.activeOfflineMap
+    val offlineDownloadProgress: StateFlow<OfflineCacheProgress?> = offlineRegionCacheManager.downloadProgress
 
     private val _baseMapMode = MutableStateFlow(BaseMapMode.VECTOR)
     val baseMapMode: StateFlow<BaseMapMode> = _baseMapMode.asStateFlow()
@@ -65,7 +70,7 @@ class MapViewModel @Inject constructor(
         .observeOfflineMaps()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val activeWaypoints: StateFlow<List<Waypoint>> = telemetry
+    private val activeSessionWaypoints: StateFlow<List<Waypoint>> = telemetry
         .flatMapLatest { state ->
             val trackId = state.activeTrackId
             if (trackId != null) {
@@ -76,9 +81,14 @@ class MapViewModel @Inject constructor(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    /**
-     * Real-time turn-by-turn trail & waypoint navigator combining live GPS + compass heading.
-     */
+    val visibleWaypoints: StateFlow<List<Waypoint>> = combine(
+        activeSessionWaypoints,
+        referenceRoute
+    ) { recordedWpts, refRoute ->
+        val refWpts = refRoute?.waypoints.orEmpty()
+        recordedWpts + refWpts
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     val navigationGuidance: StateFlow<NavigationGuidance?> = combine(
         telemetry,
         sensorTelemetry,
@@ -88,6 +98,7 @@ class MapViewModel @Inject constructor(
         val lat = sensor.liveLatitude ?: rec.currentPoint?.latitude ?: return@combine null
         val lng = sensor.liveLongitude ?: rec.currentPoint?.longitude ?: return@combine null
         val heading = sensor.effectiveHeadingDegrees
+        val currentAlt = sensor.effectiveAltitudeMeters ?: rec.currentPoint?.altitude
 
         when {
             wptTarget != null -> TrailNavigator.navigateToPoint(
@@ -96,7 +107,9 @@ class MapViewModel @Inject constructor(
                 targetLng = wptTarget.longitude,
                 currentLat = lat,
                 currentLng = lng,
-                currentHeadingDeg = heading
+                currentHeadingDeg = heading,
+                targetAltitudeMeters = wptTarget.altitudeMeters,
+                currentAltitudeMeters = currentAlt
             )
 
             refRoute != null && refRoute.points.isNotEmpty() -> TrailNavigator.navigateAlongRoute(
@@ -123,8 +136,35 @@ class MapViewModel @Inject constructor(
         styleBuilder.buildStyle(pack, mode)
 
     fun setBaseMapMode(mode: BaseMapMode) {
+        if (activeOfflineMap.value?.isCachedMapRegion == true) {
+            sessionManager.setActiveOfflineMap(null)
+        }
         _baseMapMode.value = mode
         _statusMessage.value = "Tampilan peta: ${mode.label}"
+    }
+
+    fun downloadVisibleMapArea(regionName: String, bounds: LatLngBounds) {
+        offlineRegionCacheManager.downloadVisibleRegion(
+            regionName = regionName,
+            bounds = bounds,
+            baseMapMode = _baseMapMode.value,
+            onCompleted = { pack ->
+                viewModelScope.launch {
+                    val id = offlineMapRepository.saveOfflineMap(pack)
+                    sessionManager.setActiveOfflineMap(pack.copy(id = id))
+                    _statusMessage.value =
+                        "Area peta '${pack.regionName}' tersimpan offline dan siap dipakai saat Mode Pesawat!"
+                }
+            },
+            onError = { err ->
+                _statusMessage.value = err
+            }
+        )
+    }
+
+    fun cancelMapDownload() {
+        offlineRegionCacheManager.cancelActiveDownload()
+        _statusMessage.value = "Pengunduhan area peta dibatalkan."
     }
 
     fun refreshLiveLocation() {
@@ -159,16 +199,17 @@ class MapViewModel @Inject constructor(
         _statusMessage.value = "Kalibrasi manual direset ke otomatis (satelit GPS)."
     }
 
-    /**
-     * Activates Backtrack ("Pandu Pulang") along the currently recorded breadcrumbs in reverse,
-     * guiding the hiker step-by-step back to their starting point.
-     */
     fun startBacktrackNavigation() {
         val points = telemetry.value.recordedPoints
         if (points.size < 2) {
             val startPt = points.firstOrNull()
             if (startPt != null) {
-                sessionManager.setWaypointDestination("Titik Awal", startPt.latitude, startPt.longitude)
+                sessionManager.setWaypointDestination(
+                    name = "Titik Awal",
+                    latitude = startPt.latitude,
+                    longitude = startPt.longitude,
+                    altitudeMeters = startPt.altitude
+                )
                 _statusMessage.value = "Navigator aktif: menuju Titik Awal."
             } else {
                 _statusMessage.value = "Mulai rekam jalur terlebih dahulu untuk mengaktifkan Pandu Pulang."
@@ -179,6 +220,7 @@ class MapViewModel @Inject constructor(
         sessionManager.setReferenceRoute(
             name = "Pandu Pulang (Titik Awal)",
             points = reversed,
+            waypoints = activeSessionWaypoints.value,
             isBacktrack = true
         )
         _statusMessage.value = "Navigator Pandu Pulang aktif! Ikuti panah untuk kembali ke titik awal."
@@ -188,7 +230,8 @@ class MapViewModel @Inject constructor(
         sessionManager.setWaypointDestination(
             name = waypoint.title,
             latitude = waypoint.latitude,
-            longitude = waypoint.longitude
+            longitude = waypoint.longitude,
+            altitudeMeters = waypoint.altitude
         )
         _statusMessage.value = "Navigator mengarah ke '${waypoint.title}'."
     }
@@ -253,9 +296,18 @@ class MapViewModel @Inject constructor(
                 }
             }
             result.onSuccess { parsed ->
-                val ok = sessionManager.setReferenceRoute(parsed.name, parsed.trackPoints)
+                val ok = sessionManager.setReferenceRoute(
+                    name = parsed.name,
+                    points = parsed.trackPoints,
+                    waypoints = parsed.waypoints
+                )
                 _statusMessage.value = if (ok) {
-                    "Navigator rute '${parsed.name}' (${parsed.trackPoints.size} titik) aktif!"
+                    val wptNote = if (parsed.waypoints.isNotEmpty()) {
+                        " & ${parsed.waypoints.size} titik penting"
+                    } else {
+                        ""
+                    }
+                    "Navigator '${parsed.name}' (${parsed.trackPoints.size} titik$wptNote) aktif!"
                 } else {
                     "File GPX minimal harus memiliki 2 titik koordinat."
                 }

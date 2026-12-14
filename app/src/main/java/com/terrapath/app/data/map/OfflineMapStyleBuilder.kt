@@ -1,6 +1,9 @@
 package com.terrapath.app.data.map
 
+import android.content.Context
 import com.terrapath.app.domain.model.OfflineMapPack
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -15,22 +18,29 @@ sealed class MapStyleSpec {
     data class StyleJson(val json: String) : MapStyleSpec()
 }
 
-/**
- * Resolves the MapLibre v8 Style for:
- * 1. Offline PMTiles (`pmtiles://file://...`)
- * 2. Offline SQLite MBTiles via local loopback server (`http://127.0.0.1:<port>/...`)
- * 3. Default working basemaps (OpenFreeMap Vector, OpenTopoMap Contours, OpenFreeMap Dark)
- *    used both during initial navigation and underneath saved offline GPX trails.
- */
 @Singleton
 class OfflineMapStyleBuilder @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val mbTilesLocalServer: MbTilesLocalServer
 ) {
+
+    fun resolveStyleUrlForOfflineCache(mode: BaseMapMode): String = when (mode) {
+        BaseMapMode.VECTOR -> STYLE_URL_OPENFREEMAP_LIBERTY
+        BaseMapMode.DARK -> STYLE_URL_OPENFREEMAP_DARK
+        BaseMapMode.TOPO -> ensureLocalTopoStyleFileUri()
+    }
 
     fun buildStyle(
         activePack: OfflineMapPack?,
         baseMapMode: BaseMapMode = BaseMapMode.VECTOR
     ): MapStyleSpec {
+        if (activePack != null && activePack.isCachedMapRegion) {
+            val cachedMode = activePack.cachedStyleModeName
+                ?.let { name -> BaseMapMode.entries.firstOrNull { it.name == name } }
+                ?: baseMapMode
+            return buildDefaultBaseStyle(cachedMode)
+        }
+
         if (activePack != null && !activePack.isGpxTrail) {
             return when {
                 activePack.isPmTiles -> MapStyleSpec.StyleJson(
@@ -84,9 +94,19 @@ class OfflineMapStyleBuilder @Inject constructor(
     }
 
     private fun buildDefaultBaseStyle(mode: BaseMapMode): MapStyleSpec = when (mode) {
-        BaseMapMode.VECTOR -> MapStyleSpec.StyleUrl("https://tiles.openfreemap.org/styles/liberty")
-        BaseMapMode.DARK -> MapStyleSpec.StyleUrl("https://tiles.openfreemap.org/styles/dark")
-        BaseMapMode.TOPO -> MapStyleSpec.StyleJson(buildOpenTopoMapStyleJson())
+        BaseMapMode.VECTOR -> MapStyleSpec.StyleUrl(STYLE_URL_OPENFREEMAP_LIBERTY)
+        BaseMapMode.DARK -> MapStyleSpec.StyleUrl(STYLE_URL_OPENFREEMAP_DARK)
+        BaseMapMode.TOPO -> MapStyleSpec.StyleUrl(ensureLocalTopoStyleFileUri())
+    }
+
+    private fun ensureLocalTopoStyleFileUri(): String {
+        val dir = File(context.filesDir, "styles")
+        if (!dir.exists()) dir.mkdirs()
+        val styleFile = File(dir, "opentopomap_style.json")
+        if (!styleFile.exists()) {
+            styleFile.writeText(buildOpenTopoMapStyleJson(), Charsets.UTF_8)
+        }
+        return "file://${styleFile.absolutePath}"
     }
 
     private fun buildOpenTopoMapStyleJson(): String = """
@@ -239,4 +259,9 @@ class OfflineMapStyleBuilder @Inject constructor(
 
     private fun escapeJson(value: String): String =
         value.replace("\\", "\\\\").replace("\"", "\\\"")
+
+    companion object {
+        const val STYLE_URL_OPENFREEMAP_LIBERTY = "https://tiles.openfreemap.org/styles/liberty"
+        const val STYLE_URL_OPENFREEMAP_DARK = "https://tiles.openfreemap.org/styles/dark"
+    }
 }

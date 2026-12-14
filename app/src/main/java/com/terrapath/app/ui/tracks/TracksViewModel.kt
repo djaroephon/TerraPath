@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.terrapath.app.domain.gis.GeoMath
 import com.terrapath.app.domain.model.Track
+import com.terrapath.app.domain.model.TrackPoint
 import com.terrapath.app.domain.model.TrackSummaryStats
 import com.terrapath.app.domain.model.Waypoint
 import com.terrapath.app.domain.repository.TrackRepository
@@ -22,6 +23,7 @@ import javax.inject.Inject
 
 data class TrackDetailBreakdown(
     val track: Track,
+    val points: List<TrackPoint>,
     val pointCount: Int,
     val waypoints: List<Waypoint>,
     val stats: TrackSummaryStats
@@ -55,6 +57,7 @@ class TracksViewModel @Inject constructor(
             val stats = GeoMath.computeStats(points)
             _selectedDetail.value = TrackDetailBreakdown(
                 track = track,
+                points = points,
                 pointCount = points.size,
                 waypoints = waypoints,
                 stats = stats
@@ -84,11 +87,16 @@ class TracksViewModel @Inject constructor(
     fun loadAsReferenceRoute(track: Track) {
         viewModelScope.launch {
             val points = trackRepository.getTrackPoints(track.id)
-            val loaded = sessionManager.setReferenceRoute(track.title, points)
+            val waypoints = waypointRepository.getWaypointsForTrack(track.id)
+            val loaded = sessionManager.setReferenceRoute(
+                name = track.title,
+                points = points,
+                waypoints = waypoints
+            )
             _statusMessage.value = if (loaded) {
-                "'${track.title}' dimuat sebagai jalur referensi Off-Trail Alert di tab Peta."
+                "'${track.title}' dimuat ke Navigator di tab Peta."
             } else {
-                "Jalur belum memiliki cukup titik GPS untuk dijadikan referensi."
+                "Jalur belum memiliki cukup titik GPS untuk dijadikan navigasi."
             }
         }
     }

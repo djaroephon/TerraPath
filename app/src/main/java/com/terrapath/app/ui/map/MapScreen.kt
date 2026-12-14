@@ -28,7 +28,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddLocationAlt
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Layers
@@ -37,6 +40,7 @@ import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Route
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terrain
 import androidx.compose.material.icons.filled.Undo
@@ -48,6 +52,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -62,11 +67,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -77,8 +84,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
 import com.terrapath.app.data.map.BaseMapMode
 import com.terrapath.app.data.map.MapStyleSpec
+import com.terrapath.app.data.map.OfflineCacheProgress
 import com.terrapath.app.domain.gis.NavigationGuidance
 import com.terrapath.app.domain.model.TrackPoint
 import com.terrapath.app.domain.model.Waypoint
@@ -93,6 +102,8 @@ import com.terrapath.app.ui.theme.TextPrimary
 import com.terrapath.app.ui.theme.TextSecondary
 import com.terrapath.app.ui.theme.TopoEmerald
 import com.terrapath.app.ui.theme.TrailAmber
+import com.terrapath.app.util.BackgroundProtectionStatus
+import com.terrapath.app.util.BatteryOptimizationHelper
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
@@ -111,6 +122,7 @@ import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
+import java.io.File
 import java.util.Locale
 
 private const val IMAGE_HEADING_ARROW = "terrapath-heading-arrow-img"
@@ -144,13 +156,17 @@ fun MapScreen(
     val guidance by viewModel.navigationGuidance.collectAsStateWithLifecycle()
     val activeOfflineMap by viewModel.activeOfflineMap.collectAsStateWithLifecycle()
     val baseMapMode by viewModel.baseMapMode.collectAsStateWithLifecycle()
-    val waypoints by viewModel.activeWaypoints.collectAsStateWithLifecycle()
+    val waypoints by viewModel.visibleWaypoints.collectAsStateWithLifecycle()
+    val offlineDownload by viewModel.offlineDownloadProgress.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+
+    val latestWaypoints by rememberUpdatedState(waypoints)
 
     val snackbarHostState = remember { SnackbarHostState() }
     var mapLibreMap by remember { mutableStateOf<MapLibreMap?>(null) }
     var styleReady by remember { mutableStateOf(false) }
     var cameraMode by remember { mutableStateOf(CameraFollowMode.FOLLOW_NORTH) }
+    var protectionStatus by remember { mutableStateOf(BatteryOptimizationHelper.inspectStatus(context)) }
 
     var showStartDialog by remember { mutableStateOf(false) }
     var showStopConfirmDialog by remember { mutableStateOf(false) }
@@ -158,6 +174,9 @@ fun MapScreen(
     var showLayerDialog by remember { mutableStateOf(false) }
     var showNavigatorMenu by remember { mutableStateOf(false) }
     var showMdplDialog by remember { mutableStateOf(false) }
+    var showSaveAreaDialog by remember { mutableStateOf(false) }
+    var showProtectionDialog by remember { mutableStateOf(false) }
+    var selectedWaypoint by remember { mutableStateOf<Waypoint?>(null) }
 
     val gpxPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -183,6 +202,7 @@ fun MapScreen(
                 Lifecycle.Event.ON_RESUME -> {
                     mapView.onResume()
                     viewModel.refreshLiveLocation()
+                    protectionStatus = BatteryOptimizationHelper.inspectStatus(context)
                 }
                 Lifecycle.Event.ON_PAUSE -> mapView.onPause()
                 Lifecycle.Event.ON_STOP -> mapView.onStop()
@@ -231,7 +251,7 @@ fun MapScreen(
                 CameraUpdateFactory.newCameraPosition(
                     CameraPosition.Builder()
                         .target(LatLng(pack.centerLat, pack.centerLng))
-                        .zoom(14.5)
+                        .zoom(14.0)
                         .bearing(0.0)
                         .tilt(0.0)
                         .build()
@@ -329,6 +349,20 @@ fun MapScreen(
                             override fun onMove(detector: MoveGestureDetector) = Unit
                             override fun onMoveEnd(detector: MoveGestureDetector) = Unit
                         })
+
+                        map.addOnMapClickListener { clickedLatLng ->
+                            val screenPoint = map.projection.toScreenLocation(clickedLatLng)
+                            val hitFeatures = map.queryRenderedFeatures(screenPoint, LAYER_WAYPOINTS)
+                            val hitKey = hitFeatures.firstOrNull()?.getStringProperty("wpt_key")
+                            if (hitKey != null) {
+                                val matched = latestWaypoints.firstOrNull { waypointKey(it) == hitKey }
+                                if (matched != null) {
+                                    selectedWaypoint = matched
+                                    return@addOnMapClickListener true
+                                }
+                            }
+                            false
+                        }
                     }
                 }
             }
@@ -447,6 +481,13 @@ fun MapScreen(
                 }
             }
 
+            offlineDownload?.let { dl ->
+                OfflineDownloadProgressBanner(
+                    progress = dl,
+                    onCancel = { viewModel.cancelMapDownload() }
+                )
+            }
+
             guidance?.let { nav ->
                 NavigatorBannerCard(
                     guidance = nav,
@@ -463,6 +504,25 @@ fun MapScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             horizontalAlignment = Alignment.End
         ) {
+            FloatingMapCircleButton(
+                icon = Icons.Default.Shield,
+                contentDescription = "Perlindungan GPS & Baterai",
+                tint = if (protectionStatus.isFullyProtected) TopoEmerald else TrailAmber,
+                containerColor = ObsidianCard,
+                onClick = {
+                    protectionStatus = BatteryOptimizationHelper.inspectStatus(context)
+                    showProtectionDialog = true
+                }
+            )
+
+            FloatingMapCircleButton(
+                icon = Icons.Default.CloudDownload,
+                contentDescription = "Simpan Area Peta Offline",
+                tint = SkyWaterBlue,
+                containerColor = ObsidianCard,
+                onClick = { showSaveAreaDialog = true }
+            )
+
             FloatingMapCircleButton(
                 icon = Icons.Default.Layers,
                 contentDescription = "Ganti Tampilan Peta",
@@ -635,6 +695,45 @@ fun MapScreen(
         )
     }
 
+    selectedWaypoint?.let { wpt ->
+        WaypointDetailDialog(
+            waypoint = wpt,
+            onNavigate = {
+                selectedWaypoint = null
+                viewModel.navigateToWaypoint(wpt)
+                cameraMode = CameraFollowMode.NAVIGATE_COMPASS
+            },
+            onDismiss = { selectedWaypoint = null }
+        )
+    }
+
+    if (showSaveAreaDialog) {
+        SaveOfflineAreaDialog(
+            currentMapModeLabel = baseMapMode.label,
+            onConfirm = { regionName ->
+                showSaveAreaDialog = false
+                val bounds = mapLibreMap?.projection?.visibleRegion?.latLngBounds
+                if (bounds != null) {
+                    viewModel.downloadVisibleMapArea(regionName, bounds)
+                }
+            },
+            onDismiss = { showSaveAreaDialog = false }
+        )
+    }
+
+    if (showProtectionDialog) {
+        BackgroundProtectionDialog(
+            status = protectionStatus,
+            onOpenLocationSettings = {
+                context.startActivity(BatteryOptimizationHelper.buildAppPermissionsSettingsIntent(context))
+            },
+            onOpenBatterySettings = {
+                context.startActivity(BatteryOptimizationHelper.buildBatteryOptimizationIntent(context))
+            },
+            onDismiss = { showProtectionDialog = false }
+        )
+    }
+
     if (showLayerDialog) {
         AlertDialog(
             onDismissRequest = { showLayerDialog = false },
@@ -691,7 +790,7 @@ fun MapScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Aktifkan penunjuk arah panah real-time agar selalu tahu arah jalan & tidak tersesat.",
+                        text = "Aktifkan penunjuk arah panah real-time & estimasi waktu tiba (ETA).",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary
                     )
@@ -730,12 +829,12 @@ fun MapScreen(
 
                     if (waypoints.isNotEmpty()) {
                         Text(
-                            text = "Arahkan ke Titik Penting:",
+                            text = "Arahkan ke Titik Penting (${waypoints.size}):",
                             style = MaterialTheme.typography.labelMedium,
                             color = TextSecondary,
                             modifier = Modifier.padding(top = 4.dp)
                         )
-                        waypoints.take(4).forEach { wpt ->
+                        waypoints.take(5).forEach { wpt ->
                             Surface(
                                 color = ObsidianSurface,
                                 shape = RoundedCornerShape(10.dp),
@@ -826,7 +925,7 @@ fun MapScreen(
             title = { Text("Selesaikan & Simpan Jalur?", color = TextPrimary) },
             text = {
                 Text(
-                    "Rekaman jalur akan disimpan ke Riwayat dan otomatis masuk ke tab Peta Offline supaya bisa dibuka kembali atau dibagikan ke file .gpx.",
+                    "Rekaman jalur akan disimpan ke Riwayat dan otomatis masuk ke tab Offline supaya bisa dibuka kembali atau dibagikan ke file .gpx.",
                     color = TextSecondary
                 )
             },
@@ -868,6 +967,267 @@ fun MapScreen(
 }
 
 @Composable
+private fun OfflineDownloadProgressBanner(
+    progress: OfflineCacheProgress,
+    onCancel: () -> Unit
+) {
+    val pct = (progress.progressFraction * 100f).toInt()
+    Card(
+        colors = CardDefaults.cardColors(containerColor = ObsidianSurface.copy(alpha = 0.96f)),
+        border = BorderStroke(1.dp, SkyWaterBlue.copy(alpha = 0.7f)),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Mengunduh '${progress.regionName}' ($pct% • ${String.format(Locale.US, "%.1f", progress.downloadedMb)} MB)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SkyWaterBlue,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onCancel, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "Batal Unduh", tint = AlertCrimson)
+                }
+            }
+            LinearProgressIndicator(
+                progress = { progress.progressFraction },
+                color = SkyWaterBlue,
+                trackColor = ObsidianBorder,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
+@Composable
+private fun SaveOfflineAreaDialog(
+    currentMapModeLabel: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var regionName by remember { mutableStateOf("Area Peta Gunung") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = ObsidianCard,
+        title = { Text("Simpan Area Peta Offline", color = TextPrimary) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Area peta yang sedang terlihat di layar (mode $currentMapModeLabel) akan diunduh ke penyimpanan HP agar tetap tampil saat Mode Pesawat.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary
+                )
+                Text(
+                    text = "Tips: Perbesar zoom ke area gunung tujuan agar ukuran unduhan hemat & cepat.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TrailAmber
+                )
+                OutlinedTextField(
+                    value = regionName,
+                    onValueChange = { regionName = it },
+                    label = { Text("Nama Area Peta") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(regionName.trim().ifBlank { "Area Peta Offline" }) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = TopoEmerald,
+                    contentColor = AmoledBlack
+                )
+            ) {
+                Text("Unduh Sekarang", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Batal", color = TextSecondary)
+            }
+        }
+    )
+}
+
+@Composable
+private fun WaypointDetailDialog(
+    waypoint: Waypoint,
+    onNavigate: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val photoFile = waypoint.photoPath?.let { File(it) }?.takeIf { it.exists() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = ObsidianCard,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(waypoint.title, color = TextPrimary, modifier = Modifier.weight(1f))
+                Surface(
+                    color = TopoEmerald.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(
+                        text = waypoint.category.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TopoEmerald,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (photoFile != null) {
+                    AsyncImage(
+                        model = photoFile,
+                        contentDescription = waypoint.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(170.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                    )
+                }
+
+                Text(
+                    text = String.format(
+                        Locale.US,
+                        "Ketinggian: %d mdpl • %.5f, %.5f",
+                        waypoint.altitude.toInt(),
+                        waypoint.latitude,
+                        waypoint.longitude
+                    ),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TrailAmber
+                )
+
+                if (waypoint.notes.isNotBlank()) {
+                    Text(
+                        text = waypoint.notes,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextPrimary
+                    )
+                } else {
+                    Text(
+                        text = "Tidak ada catatan tambahan.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextMuted
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onNavigate,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = TopoEmerald,
+                    contentColor = AmoledBlack
+                )
+            ) {
+                Icon(Icons.Default.Navigation, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Arahkan ke Sini", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Tutup", color = TextSecondary)
+            }
+        }
+    )
+}
+
+@Composable
+private fun BackgroundProtectionDialog(
+    status: BackgroundProtectionStatus,
+    onOpenLocationSettings: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = ObsidianCard,
+        title = { Text("Perlindungan GPS & Baterai", color = TextPrimary) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Agar perekaman jalur tetap jalan lancar saat layar HP mati di dalam saku (khususnya Vivo, Xiaomi, OPPO, Samsung):",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary
+                )
+
+                ProtectionCheckRow(
+                    title = "Lokasi Sepanjang Waktu",
+                    subtitle = if (status.hasBackgroundLocation) "Sudah aktif" else "Buka Izin → Lokasi → Izinkan sepanjang waktu",
+                    isOk = status.hasBackgroundLocation,
+                    onClick = onOpenLocationSettings
+                )
+
+                ProtectionCheckRow(
+                    title = "Bebas Penghemat Baterai",
+                    subtitle = if (status.isBatteryUnrestricted) "Sudah bebas batasan" else "Ketuk untuk izinkan berjalan di latar belakang",
+                    isOk = status.isBatteryUnrestricted,
+                    onClick = onOpenBatterySettings
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Mengerti", color = TopoEmerald, fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
+@Composable
+private fun ProtectionCheckRow(
+    title: String,
+    subtitle: String,
+    isOk: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = ObsidianSurface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, if (isOk) TopoEmerald.copy(alpha = 0.6f) else TrailAmber.copy(alpha = 0.6f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = if (isOk) Icons.Default.CheckCircle else Icons.Default.BatteryChargingFull,
+                contentDescription = null,
+                tint = if (isOk) TopoEmerald else TrailAmber,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            }
+        }
+    }
+}
+
+@Composable
 private fun NavigatorBannerCard(
     guidance: NavigationGuidance,
     isOffTrailAlarm: Boolean,
@@ -879,6 +1239,7 @@ private fun NavigatorBannerCard(
     val subColor = if (isWarning) AmoledBlack.copy(alpha = 0.8f) else TextSecondary
     val arrowBg = if (isWarning) AmoledBlack.copy(alpha = 0.16f) else TopoEmerald.copy(alpha = 0.18f)
     val arrowTint = if (isWarning) AmoledBlack else TopoEmerald
+    val etaLabel = formatEtaFriendly(guidance.estimatedTimeRemainingMs)
 
     Card(
         colors = CardDefaults.cardColors(containerColor = bgColor),
@@ -926,8 +1287,17 @@ private fun NavigatorBannerCard(
                     color = contentColor,
                     maxLines = 1
                 )
+                val metaText = buildString {
+                    append(guidance.targetName)
+                    append(" • Sisa ")
+                    append(formatDistanceFriendly(guidance.remainingRouteMeters))
+                    if (etaLabel.isNotBlank()) {
+                        append(" • ETA ")
+                        append(etaLabel)
+                    }
+                }
                 Text(
-                    text = "${guidance.targetName} • Sisa ${formatDistanceFriendly(guidance.remainingRouteMeters)}",
+                    text = metaText,
                     style = MaterialTheme.typography.labelSmall,
                     color = subColor,
                     maxLines = 1
@@ -1115,6 +1485,9 @@ private fun FriendlyMetricItem(
     }
 }
 
+private fun waypointKey(wpt: Waypoint): String =
+    "${wpt.id}_${wpt.title}_${String.format(Locale.US, "%.5f_%.5f", wpt.latitude, wpt.longitude)}"
+
 private fun ensureOverlaySourcesAndLayers(style: Style) {
     if (style.getImage(IMAGE_HEADING_ARROW) == null) {
         style.addImage(IMAGE_HEADING_ARROW, createHeadingArrowBitmap())
@@ -1161,10 +1534,10 @@ private fun ensureOverlaySourcesAndLayers(style: Style) {
         style.addSource(GeoJsonSource(SOURCE_WAYPOINTS))
         style.addLayer(
             CircleLayer(LAYER_WAYPOINTS, SOURCE_WAYPOINTS).withProperties(
-                PropertyFactory.circleRadius(7.5f),
+                PropertyFactory.circleRadius(9.0f),
                 PropertyFactory.circleColor(Expression.get("color")),
                 PropertyFactory.circleStrokeColor("#FFFFFF"),
-                PropertyFactory.circleStrokeWidth(2f)
+                PropertyFactory.circleStrokeWidth(2.5f)
             )
         )
     }
@@ -1228,6 +1601,7 @@ private fun updateMapOverlays(
 
     val waypointFeatures = waypoints.map { wpt ->
         Feature.fromGeometry(Point.fromLngLat(wpt.longitude, wpt.latitude)).apply {
+            addStringProperty("wpt_key", waypointKey(wpt))
             addStringProperty("title", wpt.title)
             addStringProperty("color", wpt.category.markerColorHex)
         }
@@ -1245,10 +1619,6 @@ private fun updateMapOverlays(
     style.getSourceAs<GeoJsonSource>(SOURCE_CURRENT_LOC)?.setGeoJson(locFeatures)
 }
 
-/**
- * Draws a crisp directional hiker marker with a soft sky-blue vision cone pointing North (0°),
- * rotated dynamically on the MapLibre canvas using the phone's live heading.
- */
 private fun createHeadingArrowBitmap(): Bitmap {
     val size = 120
     val cx = size / 2f
@@ -1301,6 +1671,18 @@ fun formatDistanceFriendly(meters: Double): String =
     } else {
         String.format(Locale.US, "%.2f km", meters / 1000.0)
     }
+
+fun formatEtaFriendly(durationMs: Long): String {
+    if (durationMs <= 0L) return ""
+    val totalMinutes = (durationMs / 60_000L).coerceAtLeast(1L)
+    val hours = totalMinutes / 60
+    val minutes = totalMinutes % 60
+    return when {
+        hours > 0 && minutes > 0 -> "${hours}j ${minutes}m"
+        hours > 0 -> "${hours}j"
+        else -> "${minutes} mnt"
+    }
+}
 
 fun formatDuration(durationMs: Long): String {
     val totalSeconds = (durationMs / 1000L).coerceAtLeast(0L)

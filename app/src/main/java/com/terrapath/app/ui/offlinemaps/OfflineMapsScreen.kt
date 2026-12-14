@@ -288,22 +288,24 @@ private fun SavedOfflinePackCard(
                     )
                 }
 
-                Button(
-                    onClick = onExport,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = TopoEmerald,
-                        contentColor = AmoledBlack
-                    ),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Share,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Ekspor", fontWeight = FontWeight.Bold)
+                if (!pack.isCachedMapRegion) {
+                    Button(
+                        onClick = onExport,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = TopoEmerald,
+                            contentColor = AmoledBlack
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Ekspor", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }

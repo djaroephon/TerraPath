@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.terrapath.app.data.map.MapPackDownloader
+import com.terrapath.app.data.map.OfflineRegionCacheManager
 import com.terrapath.app.domain.gis.GpxParserExporter
 import com.terrapath.app.domain.model.OfflineMapPack
 import com.terrapath.app.domain.repository.OfflineMapRepository
@@ -26,6 +27,7 @@ import javax.inject.Inject
 class OfflineMapsViewModel @Inject constructor(
     private val offlineMapRepository: OfflineMapRepository,
     private val downloader: MapPackDownloader,
+    private val offlineRegionCacheManager: OfflineRegionCacheManager,
     private val gpxShareHelper: GpxShareHelper,
     private val sessionManager: RecordingSessionManager
 ) : ViewModel() {
@@ -66,9 +68,13 @@ class OfflineMapsViewModel @Inject constructor(
                     }.getOrNull()
                 }
                 if (parsed != null && parsed.trackPoints.size >= 2) {
-                    sessionManager.setReferenceRoute(pack.regionName, parsed.trackPoints)
+                    sessionManager.setReferenceRoute(
+                        name = pack.regionName,
+                        points = parsed.trackPoints,
+                        waypoints = parsed.waypoints
+                    )
                     _statusMessage.value =
-                        "Jalur '${pack.regionName}' dibuka di tab Peta & aktif untuk Off-Trail Alert."
+                        "Jalur '${pack.regionName}' dibuka di tab Peta & Navigator aktif."
                 } else {
                     _statusMessage.value =
                         "Jalur '${pack.regionName}' aktif di tab Peta."
@@ -80,6 +86,10 @@ class OfflineMapsViewModel @Inject constructor(
     }
 
     fun exportPack(pack: OfflineMapPack) {
+        if (pack.isCachedMapRegion) {
+            _statusMessage.value = "Area peta cache tersimpan internal dan siap dibuka langsung di tab Peta."
+            return
+        }
         val file = File(pack.filePath)
         if (!file.exists()) {
             _statusMessage.value = "File tidak ditemukan di penyimpanan lokal."
@@ -100,7 +110,11 @@ class OfflineMapsViewModel @Inject constructor(
                 sessionManager.setActiveOfflineMap(null)
                 if (pack.isGpxTrail) sessionManager.clearReferenceRoute()
             }
-            downloader.deletePackFile(pack.filePath)
+            if (pack.isCachedMapRegion) {
+                pack.cachedRegionId?.let { offlineRegionCacheManager.deleteCachedRegion(it) }
+            } else {
+                downloader.deletePackFile(pack.filePath)
+            }
             offlineMapRepository.deleteOfflineMap(pack.id)
             _statusMessage.value = "'${pack.regionName}' dihapus dari Peta Offline."
         }

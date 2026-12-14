@@ -312,6 +312,7 @@ private fun TrackDetailDialog(
         title = { Text(detail.track.title, color = TextPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ElevationProfileChart(points = detail.points)
                 Text("Kawasan: ${detail.track.mountainName}", color = TextSecondary)
                 Text(
                     String.format(

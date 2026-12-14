@@ -57,4 +57,13 @@ class TrailNavigatorTest {
         assertTrue(offTrail.offTrailDistanceMeters > 45.0)
         assertEquals(TurnDirection.TURN_LEFT, offTrail.turnDirection)
     }
+
+    @Test
+    fun estimateHikingDuration_followsNaismithRule() {
+        val twoHoursMs = TrailNavigator.estimateHikingDurationMs(
+            distanceMeters = 4_000.0,
+            elevationGainMeters = 600.0
+        )
+        assertEquals(7_200_000L, twoHoursMs)
+    }
 }

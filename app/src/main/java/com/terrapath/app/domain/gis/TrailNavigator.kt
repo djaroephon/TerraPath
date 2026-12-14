@@ -22,11 +22,9 @@ data class NavigationGuidance(
     val isBacktrackMode: Boolean = false,
     val distanceToNextMeters: Double,
     val remainingRouteMeters: Double,
+    val remainingElevationGainMeters: Double = 0.0,
+    val estimatedTimeRemainingMs: Long = 0L,
     val targetBearingDegrees: Float,
-    /**
-     * Relative angle from the user's current compass heading to the target direction (-180..+180).
-     * 0° = straight ahead, +90° = right, -90° = left, ±180° = behind.
-     */
     val relativeTurnDegrees: Float,
     val turnDirection: TurnDirection,
     val isOnTrail: Boolean,
@@ -35,17 +33,14 @@ data class NavigationGuidance(
     val targetLng: Double
 )
 
-/**
- * Computes real-time trail navigation guidance:
- * - Bearing from hiker to next lookahead point along a GPX route (or a specific waypoint / backtrack start)
- * - Relative turn arrow angle against live compass azimuth
- * - Remaining distance to destination and friendly Indonesian turn instruction
- */
 object TrailNavigator {
 
     private const val LOOKAHEAD_METERS = 30.0
     private const val ARRIVAL_THRESHOLD_METERS = 18.0
     private const val ON_TRAIL_TOLERANCE_METERS = 35.0
+    private const val NAISMITH_FLAT_SPEED_KMH = 4.0
+    private const val NAISMITH_CLIMB_METERS_PER_HOUR = 600.0
+    private const val ETA_ELEVATION_HYSTERESIS_METERS = 5.0
 
     fun computeBearingDegrees(
         fromLat: Double,
@@ -63,10 +58,6 @@ object TrailNavigator {
         return ((Math.toDegrees(bearingRad).toFloat()) + 360f) % 360f
     }
 
-    /**
-     * Signed turn angle in [-180, +180]:
-     * positive = turn right (clockwise), negative = turn left (counter-clockwise).
-     */
     fun relativeTurnDegrees(currentHeadingDeg: Float, targetBearingDeg: Float): Float {
         var diff = (targetBearingDeg - currentHeadingDeg + 540f) % 360f - 180f
         if (diff == -180f) diff = 180f
@@ -85,6 +76,21 @@ object TrailNavigator {
             relativeDegrees in -155f..-125f -> TurnDirection.SHARP_LEFT
             else -> TurnDirection.U_TURN
         }
+    }
+
+    /**
+     * Estimates hiking duration using Naismith's Rule:
+     * 4.0 km/h horizontal walking pace + 1 hour per 600 meters of ascent.
+     */
+    fun estimateHikingDurationMs(
+        distanceMeters: Double,
+        elevationGainMeters: Double
+    ): Long {
+        if (distanceMeters <= ARRIVAL_THRESHOLD_METERS && elevationGainMeters <= 0.0) return 0L
+        val horizontalHours = (distanceMeters.coerceAtLeast(0.0) / 1000.0) / NAISMITH_FLAT_SPEED_KMH
+        val climbHours = elevationGainMeters.coerceAtLeast(0.0) / NAISMITH_CLIMB_METERS_PER_HOUR
+        val totalHours = horizontalHours + climbHours
+        return (totalHours * 3_600_000.0).toLong().coerceAtLeast(60_000L)
     }
 
     fun navigateAlongRoute(
@@ -145,11 +151,22 @@ object TrailNavigator {
         )
 
         var remaining = minDistance
+        var remainingGain = 0.0
+        var refAlt = routePoints[closestIndex].altitude
         for (i in closestIndex until routePoints.lastIndex) {
+            val p1 = routePoints[i]
+            val p2 = routePoints[i + 1]
             remaining += GeoMath.haversineDistanceMeters(
-                routePoints[i].latitude, routePoints[i].longitude,
-                routePoints[i + 1].latitude, routePoints[i + 1].longitude
+                p1.latitude, p1.longitude,
+                p2.latitude, p2.longitude
             )
+            val deltaAlt = p2.altitude - refAlt
+            if (deltaAlt >= ETA_ELEVATION_HYSTERESIS_METERS) {
+                remainingGain += deltaAlt
+                refAlt = p2.altitude
+            } else if (deltaAlt <= -ETA_ELEVATION_HYSTERESIS_METERS) {
+                refAlt = p2.altitude
+            }
         }
 
         val distToFinalEnd = GeoMath.haversineDistanceMeters(
@@ -165,11 +182,19 @@ object TrailNavigator {
             classifyTurn(relativeTurn, distToFinalEnd)
         }
 
+        val etaMs = if (turn == TurnDirection.ARRIVED) {
+            0L
+        } else {
+            estimateHikingDurationMs(remaining, remainingGain)
+        }
+
         return NavigationGuidance(
             targetName = routeName,
             isBacktrackMode = isBacktrack,
             distanceToNextMeters = distToTarget,
             remainingRouteMeters = remaining,
+            remainingElevationGainMeters = remainingGain,
+            estimatedTimeRemainingMs = etaMs,
             targetBearingDegrees = bearing,
             relativeTurnDegrees = relativeTurn,
             turnDirection = turn,
@@ -187,18 +212,28 @@ object TrailNavigator {
         currentLat: Double,
         currentLng: Double,
         currentHeadingDeg: Float,
+        targetAltitudeMeters: Double? = null,
+        currentAltitudeMeters: Double? = null,
         isBacktrack: Boolean = false
     ): NavigationGuidance {
         val dist = GeoMath.haversineDistanceMeters(currentLat, currentLng, targetLat, targetLng)
         val bearing = computeBearingDegrees(currentLat, currentLng, targetLat, targetLng)
         val relativeTurn = relativeTurnDegrees(currentHeadingDeg, bearing)
         val turn = classifyTurn(relativeTurn, dist)
+        val climb = if (targetAltitudeMeters != null && currentAltitudeMeters != null) {
+            (targetAltitudeMeters - currentAltitudeMeters).coerceAtLeast(0.0)
+        } else {
+            0.0
+        }
+        val etaMs = if (turn == TurnDirection.ARRIVED) 0L else estimateHikingDurationMs(dist, climb)
 
         return NavigationGuidance(
             targetName = targetName,
             isBacktrackMode = isBacktrack,
             distanceToNextMeters = dist,
             remainingRouteMeters = dist,
+            remainingElevationGainMeters = climb,
+            estimatedTimeRemainingMs = etaMs,
             targetBearingDegrees = bearing,
             relativeTurnDegrees = relativeTurn,
             turnDirection = turn,
