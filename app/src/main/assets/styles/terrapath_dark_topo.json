@@ -1,0 +1,14 @@
+{
+  "version": 8,
+  "name": "TerraPath AMOLED Topo Dark",
+  "sources": {},
+  "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": {
+        "background-color": "#050806"
+      }
+    }
+  ]
+}

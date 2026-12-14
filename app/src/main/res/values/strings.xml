@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TerraPath</string>
+    <string name="notification_channel_tracking_name">Perekaman Jalur GPS</string>
+    <string name="notification_channel_tracking_desc">Notifikasi persisten selama TerraPath merekam jalur pendakian di latar belakang.</string>
+    <string name="notification_channel_alert_name">Peringatan Keluar Jalur</string>
+    <string name="notification_channel_alert_desc">Peringatan getar dan suara ketika posisi pendaki melenceng dari jalur GPX referensi.</string>
+    <string name="notification_tracking_title">Merekam Jalur Pendakian…</string>
+    <string name="notification_tracking_paused">Perekaman Jalur Dijeda</string>
+</resources>
